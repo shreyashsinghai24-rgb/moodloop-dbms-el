@@ -146,6 +146,9 @@ CONSTRAINT_DEMOS = [
     ("CHECK — email must look like an email",
      "INSERT INTO users (username, full_name, email, password_hash)\n"
      "VALUES ('test_user', 'Test', 'not-an-email', 'x');"),
+    ("CHECK — role must be 'user' or 'admin'",
+     "INSERT INTO users (username, full_name, email, password_hash, role)\n"
+     "VALUES ('hacker', 'Hacker', 'h@x.com', 'x', 'superuser');"),
     ("UNIQUE — username already taken",
      "INSERT INTO users (username, full_name, email, password_hash)\n"
      "VALUES ('demo', 'Copy Cat', 'copy@cat.com', 'x');"),
@@ -332,7 +335,7 @@ def _normalization_tab(db):
 
     with st.expander("Functional dependencies (all tables)"):
         st.markdown("""
-- `user_id → username, full_name, email, password_hash, age, created_at`
+- `user_id → username, full_name, email, password_hash, role, age, created_at`
 - `song_id → title, artist_id, genre_id, language_id, duration_sec, energy, valence, release_year`
 - `artist_id → name` · `genre_id → name` · `language_id → name` · `emotion_id → name, valence, arousal, emoji`
 - `(song_id, emotion_id) → suitability`

@@ -40,6 +40,8 @@ CREATE TABLE IF NOT EXISTS users (
     full_name      TEXT    NOT NULL,
     email          TEXT    NOT NULL UNIQUE CHECK (email LIKE '%_@_%._%'),
     password_hash  TEXT    NOT NULL,
+    role           TEXT    NOT NULL DEFAULT 'user'
+                           CHECK (role IN ('user', 'admin')),      -- role-based access control
     age            INTEGER CHECK (age IS NULL OR age BETWEEN 10 AND 120),
     created_at     TEXT    NOT NULL DEFAULT (datetime('now','localtime'))
 );

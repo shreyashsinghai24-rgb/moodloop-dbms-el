@@ -47,8 +47,24 @@ class MoodLoopDB:
         self.conn = sqlite3.connect(self.path, check_same_thread=False)
         self.conn.row_factory = sqlite3.Row
         self.conn.execute("PRAGMA foreign_keys = ON")
+        self._migrate()
         self.conn.executescript(SCHEMA.read_text())
         self._seed_catalogue()
+
+    def _migrate(self) -> None:
+        """Upgrade databases created before the role column existed."""
+        cols = [r[1] for r in self.conn.execute("PRAGMA table_info(users)")]
+        if cols and "role" not in cols:
+            with self.conn:
+                self.conn.execute("ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'user' "
+                                  "CHECK (role IN ('user', 'admin'))")
+
+    def ensure_admin(self) -> None:
+        """Create the administrator account once (password from ADMIN_PASSWORD, default admin123)."""
+        if self.one("SELECT COUNT(*) FROM users WHERE role = 'admin'"):
+            return
+        self.create_user("admin", "Administrator", "admin@moodloop.app",
+                         os.environ.get("ADMIN_PASSWORD", "admin123"), role="admin")
 
     # ------------------------------------------------------------ helpers
     def q(self, sql: str, params: tuple | dict = ()) -> pd.DataFrame:
@@ -99,23 +115,29 @@ class MoodLoopDB:
 
     # ------------------------------------------------------------ users
     def create_user(self, username, full_name, email, password, age=None,
-                    genres=(), artists=(), languages=(), created_at=None) -> int:
+                    genres=(), artists=(), languages=(), created_at=None, role="user") -> int:
         with self.conn:
             cur = self.conn.execute(
-                """INSERT INTO users(username, full_name, email, password_hash, age, created_at)
-                   VALUES (?,?,?,?,?, COALESCE(?, datetime('now','localtime')))""",
+                """INSERT INTO users(username, full_name, email, password_hash, role, age, created_at)
+                   VALUES (?,?,?,?,?,?, COALESCE(?, datetime('now','localtime')))""",
                 (username.strip().lower(), full_name.strip(), email.strip().lower(),
-                 hash_password(password), age, created_at))
+                 hash_password(password), role, age, created_at))
             uid = cur.lastrowid
         self.set_preferences(uid, genres, artists, languages)
         return uid
 
-    def authenticate(self, username: str, password: str):
+    def authenticate(self, username: str, password: str, role: str | None = None):
         row = self.conn.execute("SELECT * FROM users WHERE username = ?",
                                 (username.strip().lower(),)).fetchone()
+        if row and role and row["role"] != role:
+            return None
         if row and verify_password(password, row["password_hash"]):
             return dict(row)
         return None
+
+    def list_users(self, role: str = "user") -> pd.DataFrame:
+        return self.q("SELECT user_id, username, full_name FROM users WHERE role = ? ORDER BY username",
+                      (role,))
 
     def get_user(self, user_id: int) -> dict:
         return dict(self.conn.execute("SELECT * FROM users WHERE user_id=?", (user_id,)).fetchone())

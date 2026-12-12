@@ -17,8 +17,8 @@ CATEGORIES = [
 REPORT_LIST = [
     # ------------------------------------------------------------------ JOINS
     dict(id="listening_history", category="🔗 Joins",
-         title="My listening history",
-         question="What did I listen to, in which mood, and what did I do with each song?",
+         title="Listening history of the selected user",
+         question="What did the user listen to, in which mood, and what did they do with each song?",
          concepts=["INNER JOIN (7 tables)", "ORDER BY", "LIMIT"],
          sql="""
 SELECT f.created_at AS time, s.title, a.name AS artist, g.name AS genre,
@@ -133,8 +133,8 @@ ORDER BY energy_level;""",
          chart=("bar", "energy_level", "songs")),
 
     dict(id="stress_weekday", category="📊 Aggregation & grouping",
-         title="My stress pattern by weekday",
-         question="On which days of the week am I most often stressed?",
+         title="Stress pattern by weekday (selected user)",
+         question="On which days of the week is the user most often stressed?",
          concepts=["date function strftime", "CASE", "conditional aggregation"],
          sql="""
 SELECT CASE CAST(strftime('%w', d.detected_at) AS INT)
@@ -192,18 +192,18 @@ WHERE o.liked = 1
 ORDER BY g.name, s.title;"""),
 
     dict(id="genre_set_ops", category="🪆 Subqueries & set operations",
-         title="Genres I like that Rahul doesn't (and the ones we share)",
-         question="How does my taste compare with another user's?",
+         title="Genres the user likes that Rahul doesn't (and shared ones)",
+         question="How does the selected user's taste compare with Rahul's?",
          concepts=["EXCEPT", "INTERSECT", "UNION ALL"],
          sql="""
-SELECT 'only me' AS relation, g.name AS genre FROM (
+SELECT 'only this user' AS relation, g.name AS genre FROM (
     SELECT genre_id FROM user_genre_pref WHERE user_id = :uid
     EXCEPT
     SELECT genre_id FROM user_genre_pref
     WHERE user_id = (SELECT user_id FROM users WHERE username = 'rahul')
 ) x JOIN genres g USING (genre_id)
 UNION ALL
-SELECT 'both of us', g.name FROM (
+SELECT 'both', g.name FROM (
     SELECT genre_id FROM user_genre_pref WHERE user_id = :uid
     INTERSECT
     SELECT genre_id FROM user_genre_pref
@@ -237,8 +237,8 @@ WHERE rnk <= 3
 ORDER BY emotion, rnk;"""),
 
     dict(id="mood_change_lag", category="🚀 CTEs & window functions",
-         title="How my mood changed from one check-in to the next",
-         question="Did my mood get better or worse compared with the previous check-in?",
+         title="Mood change from one check-in to the next (selected user)",
+         question="Did the user's mood get better or worse than at the previous check-in?",
          concepts=["LAG() window function", "CTE", "CASE"],
          sql="""
 WITH timeline AS (
@@ -259,8 +259,8 @@ ORDER BY detected_at DESC
 LIMIT 30;"""),
 
     dict(id="running_total", category="🚀 CTEs & window functions",
-         title="Daily check-ins with a running total",
-         question="How has my use of MoodLoop grown day by day?",
+         title="Daily check-ins with a running total (selected user)",
+         question="How has the user's use of MoodLoop grown day by day?",
          concepts=["SUM() OVER (ORDER BY ...) running total", "AVG() OVER rolling window"],
          sql="""
 WITH daily AS (
@@ -277,8 +277,8 @@ ORDER BY day;""",
          chart=("line", "day", "running_total")),
 
     dict(id="calendar_recursive", category="🚀 CTEs & window functions",
-         title="Last 14 days calendar (days with no check-ins too)",
-         question="Which recent days did I check in, and which did I miss?",
+         title="Last 14 days calendar, including missed days (selected user)",
+         question="Which recent days did the user check in, and which were missed?",
          concepts=["RECURSIVE CTE (generates dates)", "LEFT JOIN", "COALESCE"],
          sql="""
 WITH RECURSIVE days(day, n) AS (
@@ -343,8 +343,8 @@ GROUP BY e.name, d.strategy
 ORDER BY e.name, d.strategy;"""),
 
     dict(id="explainable_recs", category="👁️ Views",
-         title="Explainable recommendation records",
-         question="Why was each of my latest songs recommended?",
+         title="Explainable recommendation records (selected user)",
+         question="Why was each of the user's latest songs recommended?",
          concepts=["stored score components", "multi-table JOIN"],
          sql="""
 SELECT r.created_at, e.name AS mood, d.strategy, s.title, r.rank_pos,

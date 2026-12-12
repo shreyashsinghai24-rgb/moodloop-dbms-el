@@ -14,7 +14,8 @@ import pandas as pd
 import streamlit as st
 
 from emotion import EMOJI, EMOTIONS, REPLIES, UPLIFT_TARGET
-from reports import REPORTS
+import sql_lab
+from reports import sql as report_sql
 from services import MoodLoop
 
 DATA_DIR = Path(__file__).parent / "data"
@@ -165,6 +166,7 @@ html, body, .stApp, .stApp p, .stApp li, .stApp label, .stApp input, .stApp text
 def get_app() -> MoodLoop:
     ml = MoodLoop(DATA_DIR)
     ml.seed_demo()
+    ml.db.ensure_admin()  # created after demo users so they keep ids 1-3
     return ml
 
 
@@ -183,29 +185,36 @@ def chip(text: str) -> str:
 
 
 # ====================================================================== auth
+def _login_form(key: str, role: str, default_user: str, default_pw: str, button: str):
+    with st.form(key):
+        u = st.text_input("Username", value=default_user, key=f"{key}_u")
+        p = st.text_input("Password", type="password", value=default_pw, key=f"{key}_p")
+        if st.form_submit_button(button, type="primary", use_container_width=True):
+            user = db.authenticate(u, p, role=role)
+            if user:
+                ss.user = user
+                ss.session_id = uuid.uuid4().hex[:12]
+                ss.pending = ss.active_detection = None
+                ml.log(user["user_id"], f"{role}_login", session_id=ss.session_id)
+                st.rerun()
+            elif db.authenticate(u, p):
+                other = "Admin" if role == "user" else "User"
+                st.error(f"This account can't sign in here. Use the **{other} login** tab.")
+            else:
+                st.error("Invalid username or password.")
+
+
 def auth_page():
     st.markdown('<p class="ml-hero-wrap">🎧 <span class="ml-hero">MoodLoop</span></p>'
                 '<p class="ml-sub">Tell us how you feel. We\'ll find the music that fits.<br>'
                 'Adaptive emotion-aware music recommendation &amp; digital wellbeing</p>',
                 unsafe_allow_html=True)
-    st.info("Demo accounts: **demo / demo123** (45 days of history), also **ananya** and **rahul** "
-            "(same password).", icon="💡")
 
-    tab_login, tab_reg = st.tabs(["Log in", "Create account"])
-    with tab_login:
-        with st.form("login"):
-            u = st.text_input("Username", value="demo")
-            p = st.text_input("Password", type="password", value="demo123")
-            if st.form_submit_button("Log in", type="primary", use_container_width=True):
-                user = db.authenticate(u, p)
-                if user:
-                    ss.user = user
-                    ss.session_id = uuid.uuid4().hex[:12]
-                    ss.pending = ss.active_detection = None
-                    ml.log(user["user_id"], "login", session_id=ss.session_id)
-                    st.rerun()
-                else:
-                    st.error("Invalid username or password.")
+    tab_user, tab_reg, tab_admin = st.tabs(["🎧 User login", "📝 Create account", "🛠️ Admin login"])
+    with tab_user:
+        st.caption("For listeners: chat about your mood and get song recommendations. "
+                   "Demo users: **demo**, **ananya**, **rahul** · password **demo123**")
+        _login_form("login_user", "user", "demo", "demo123", "Log in")
 
     with tab_reg:
         with st.form("register"):
@@ -232,7 +241,7 @@ def auth_page():
                 else:
                     try:
                         uid = db.create_user(username, full_name, email, pw, int(age),
-                                             genres, artists, languages)
+                                             genres, artists, languages, role="user")
                     except sqlite3.IntegrityError as e:
                         msg = str(e)
                         st.error("Username or email already exists." if "UNIQUE" in msg
@@ -241,6 +250,11 @@ def auth_page():
                         ss.user = db.get_user(uid)
                         ml.log(uid, "register")
                         st.rerun()
+
+    with tab_admin:
+        st.caption("For administrators: analytics, SQL Lab, database and user insights. "
+                   "Demo admin: **admin** / **admin123**")
+        _login_form("login_admin", "admin", "admin", "", "Log in as admin")
 
 
 # ====================================================================== chat
@@ -380,22 +394,20 @@ def _supports_horizontal() -> bool:
 
 
 # ====================================================================== history
-def history_page():
-    uid = ss.user["user_id"]
-    st.markdown("### 📜 My history")
+def history_page(uid: int, username: str):
     t1, t2, t3 = st.tabs(["Listening history", "Mood detections", "Chat log (NoSQL)"])
     with t1:
-        st.dataframe(db.q(REPORTS["1. Listening history (latest 50)"][0], {"uid": uid}),
+        st.dataframe(db.q(report_sql("listening_history"), {"uid": uid}),
                      use_container_width=True, hide_index=True)
     with t2:
         df = db.q("""SELECT detected_at, predicted, confidence, confirmed, validation
                      FROM v_detection_audit WHERE username = ?
-                     ORDER BY detection_id DESC""", (ss.user["username"],))
+                     ORDER BY detection_id DESC""", (username,))
         c1, c2, c3 = st.columns(3)
         done = df[df.validation != "pending"]
         c1.metric("Detections", len(df))
         c2.metric("Accepted as-is", f"{(done.validation == 'accepted').mean():.0%}" if len(done) else "–")
-        c3.metric("Corrected by you", int((done.validation == "corrected").sum()))
+        c3.metric("Corrected by user", int((done.validation == "corrected").sum()))
         st.dataframe(df, use_container_width=True, hide_index=True)
     with t3:
         docs = ml.chat_history(uid, limit=100)
@@ -414,9 +426,7 @@ def history_page():
 
 
 # ====================================================================== wellbeing
-def wellbeing_page():
-    uid = ss.user["user_id"]
-    st.markdown("### 🌱 Digital wellbeing")
+def wellbeing_page(uid: int):
     df = db.q("""
         SELECT d.detected_at, date(d.detected_at) AS day,
                CAST(strftime('%H', d.detected_at) AS INT) AS hour,
@@ -424,7 +434,7 @@ def wellbeing_page():
         FROM emotion_detections d JOIN emotions e ON e.emotion_id = d.confirmed_emotion_id
         WHERE d.user_id = ? ORDER BY d.detected_at""", (uid,))
     if df.empty:
-        st.info("Chat with MoodLoop a few times and your mood insights will show up here.")
+        st.info("This user hasn't chatted with MoodLoop yet, so there are no mood insights.")
         return
     df["detected_at"] = pd.to_datetime(df.detected_at)
     now = df.detected_at.max()
@@ -493,7 +503,7 @@ def analytics_page():
     st.markdown("### 📊 Recommendation analytics")
     st.caption("Platform-wide, computed live from SQL views (`v_rec_outcomes`, `v_genre_effectiveness`, "
                "`v_detection_audit`).")
-    k = db.q("""SELECT (SELECT COUNT(*) FROM users) users,
+    k = db.q("""SELECT (SELECT COUNT(*) FROM users WHERE role = 'user') users,
                        (SELECT COUNT(*) FROM emotion_detections) detections,
                        (SELECT COUNT(*) FROM recommendations) recs,
                        (SELECT COUNT(*) FROM feedback) events""").iloc[0]
@@ -510,11 +520,11 @@ def analytics_page():
     a, b = st.columns(2)
     with a:
         st.markdown("##### Mood distribution")
-        md = db.q(REPORTS["4. Mood distribution (confirmed emotions)"][0])
+        md = db.q(report_sql("mood_distribution"))
         st.bar_chart(md.set_index("mood").sessions, height=280)
     with b:
         st.markdown("##### Skip vs completion rate by mood")
-        sc = db.q(REPORTS["6. Skip & completion rate per emotion"][0])
+        sc = db.q(report_sql("skip_completion"))
         st.bar_chart(sc.set_index("emotion")[["completion_pct", "skip_pct"]], height=280)
 
     st.markdown("##### Which genres work for which mood?  (net effect = complete + like − skip − dislike)")
@@ -534,7 +544,7 @@ def analytics_page():
                          .astype(int), use_container_width=True)
     with b:
         st.markdown("##### Genres needing re-ranking")
-        st.dataframe(db.q(REPORTS["7. Genres needing re-ranking (skip rate > 40% for a mood)"][0]),
+        st.dataframe(db.q(report_sql("genre_rerank")),
                      use_container_width=True, hide_index=True)
 
 
@@ -546,38 +556,27 @@ def _heat(v):
     return f"background-color: rgba(218, 54, 51, {min(abs(v), 1.5) / 1.8:.2f})"
 
 
-# ====================================================================== SQL reports
-def reports_page():
-    uid = ss.user["user_id"]
-    st.markdown("### 🧮 SQL reports")
-    name = st.selectbox("Report", list(REPORTS))
-    sql, concept = REPORTS[name]
-    st.caption(f"Concept: **{concept}**")
-    st.code(sql.strip(), language="sql")
-    st.dataframe(db.q(sql, {"uid": uid}), use_container_width=True, hide_index=True)
+# ====================================================================== SQL lab
+def _pick_user(label: str, key: str) -> tuple[int, str] | None:
+    users = db.list_users("user")
+    if users.empty:
+        st.info("No users yet.")
+        return None
+    names = list(users.username)
+    name = st.selectbox(label, names, index=names.index("demo") if "demo" in names else 0, key=key)
+    return int(users.loc[users.username == name, "user_id"].iloc[0]), name
 
-    st.divider()
-    st.markdown("#### Query console (read-only)")
-    q = st.text_area("SELECT / WITH queries only", height=120,
-                     value="SELECT g.name AS genre, COUNT(*) AS songs, ROUND(AVG(energy),2) AS avg_energy\n"
-                           "FROM songs s JOIN genres g USING(genre_id)\nGROUP BY g.name ORDER BY songs DESC;")
-    if st.button("Run query"):
-        if not re.match(r"^\s*(select|with)\b", q, re.I) or ";" in q.strip().rstrip(";"):
-            st.error("Only a single SELECT / WITH statement is allowed here.")
-        else:
-            try:
-                ro = sqlite3.connect(f"file:{db.path}?mode=ro", uri=True)
-                st.dataframe(pd.read_sql_query(q, ro), use_container_width=True, hide_index=True)
-                ro.close()
-            except Exception as e:
-                st.error(f"SQL error: {e}")
+
+def reports_page():
+    picked = _pick_user("👤 Personal reports (\"my history\", \"my stress pattern\" …) run for user:", "lab_user")
+    sql_lab.render(db, picked[0] if picked else 0)
 
 
 # ====================================================================== database explorer
 ER_DOT = """
 digraph G {
   rankdir=LR; node [shape=record, fontsize=10, fontname="Helvetica"];
-  users [label="{users|PK user_id\\lusername (U)\\lemail (U)\\lpassword_hash\\lage\\l}"];
+  users [label="{users|PK user_id\\lusername (U)\\lemail (U)\\lpassword_hash\\lrole (user/admin)\\lage\\l}"];
   emotions [label="{emotions|PK emotion_id\\lname (U)\\lvalence\\larousal\\l}"];
   genres [label="{genres|PK genre_id\\lname (U)\\l}"];
   languages [label="{languages|PK language_id\\lname (U)\\l}"];
@@ -624,17 +623,12 @@ def database_page():
         st.code((Path(__file__).parent / "schema.sql").read_text(), language="sql")
     with t4:
         coll = st.radio("Collection", ["chat_messages", "activity_log"], horizontal=True)
-        scope = st.radio("Show", ["My documents", "All users"], horizontal=True)
-        total = ml.docs.count(coll)
-        mine = ml.docs.count(coll, {"user_id": ss.user["user_id"]})
-        st.caption(f"{total} documents in `{coll}` · {mine} belong to you")
-        flt = {"user_id": ss.user["user_id"]} if scope == "My documents" else {}
+        users = db.list_users("user")
+        who = st.selectbox("User", ["All users"] + list(users.username), key="nosql_user")
+        flt = {} if who == "All users" else \
+            {"user_id": int(users.loc[users.username == who, "user_id"].iloc[0])}
+        st.caption(f"{ml.docs.count(coll)} documents in `{coll}` · {ml.docs.count(coll, flt)} shown by this filter")
         docs = ml.docs.find(coll, flt, descending=True, limit=10)
-        if not docs and scope == "My documents":
-            st.info("You don't have any documents here yet. Chat on the 💬 Mood chat page "
-                    "(and use the song buttons for activity_log) to create some. "
-                    "Showing the latest documents from all users instead.")
-            docs = ml.docs.find(coll, {}, descending=True, limit=10)
         if not docs:
             st.warning("This collection is empty. The app may have just restarted; "
                        "chat on the 💬 Mood chat page to add documents.")
@@ -647,33 +641,44 @@ def database_page():
                 st.json(d, expanded=False)
 
 
-# ====================================================================== profile
-def profile_page():
-    uid = ss.user["user_id"]
-    st.markdown("### ⚙️ Profile & preferences")
-    u = db.get_user(uid)
-    st.write(f"**{u['full_name']}** · @{u['username']} · {u['email']} · joined {u['created_at'][:10]}")
-    prefs = db.get_preferences(uid)
-    genres = st.multiselect("Favourite genres", db.names("genres"), default=list(prefs["genres"]))
-    weights = {}
-    if genres:
-        st.caption("How much do you like each genre?")
-        cols = st.columns(min(4, len(genres)))
-        for i, g in enumerate(genres):
-            weights[g] = cols[i % len(cols)].slider(g, 0.0, 1.0, float(prefs["genres"].get(g, 1.0)), 0.1)
-    languages = st.multiselect("Languages", db.names("languages"), default=prefs["languages"])
-    artists = st.multiselect("Favourite artists", db.names("artists"), default=prefs["artists"])
-    if st.button("Save preferences", type="primary"):
-        db.set_preferences(uid, genres, artists, languages, weights)
-        ml.log(uid, "update_preferences", genres=genres, languages=languages)
-        st.success("Saved — your next recommendations will use these.")
+# ====================================================================== admin: users
+def users_page():
+    st.markdown("### 👥 Users")
+    overview = db.q("""
+        SELECT u.username, u.full_name, u.email, u.age, date(u.created_at) AS joined,
+               COUNT(DISTINCT d.detection_id)  AS check_ins,
+               COUNT(DISTINCT r.rec_id)        AS songs_recommended,
+               COUNT(f.feedback_id)            AS feedback_events,
+               MAX(d.detected_at)              AS last_active
+        FROM users u
+        LEFT JOIN emotion_detections d ON d.user_id = u.user_id
+        LEFT JOIN recommendations r    ON r.detection_id = d.detection_id
+        LEFT JOIN feedback f           ON f.rec_id = r.rec_id
+        WHERE u.role = 'user'
+        GROUP BY u.user_id
+        ORDER BY last_active DESC""")
+    c = st.columns(3)
+    c[0].metric("Registered users", len(overview))
+    c[1].metric("Active in last 7 days", int((pd.to_datetime(overview.last_active, errors="coerce")
+                                               > pd.Timestamp.now() - pd.Timedelta(days=7)).sum()))
+    c[2].metric("Total check-ins", int(overview.check_ins.sum()))
+    st.dataframe(overview, use_container_width=True, hide_index=True)
 
     st.divider()
-    st.markdown("##### Privacy")
-    st.caption("Your chats and mood data are only used to personalise your recommendations.")
-    if st.button("🗑️ Delete my chat history (NoSQL)"):
-        ml.docs.delete_many("chat_messages", {"user_id": uid})
-        st.success("Chat messages deleted. Your mood and listening records are kept for your history.")
+    picked = _pick_user("Look at one user in detail", "users_pick")
+    if not picked:
+        return
+    uid, name = picked
+    prefs = db.get_preferences(uid)
+    st.markdown(f"**Preferences of @{name}:** "
+                + "".join(chip(g) for g in prefs["genres"])
+                + "".join(chip(l) for l in prefs["languages"])
+                + "".join(chip(a) for a in prefs["artists"]), unsafe_allow_html=True)
+    t1, t2 = st.tabs(["🌱 Wellbeing", "📜 History"])
+    with t1:
+        wellbeing_page(uid)
+    with t2:
+        history_page(uid, name)
 
 
 # ====================================================================== router
@@ -681,16 +686,21 @@ if not ss.user:
     auth_page()
     st.stop()
 
-PAGES = {"💬 Mood chat": chat_page, "📜 My history": history_page, "🌱 Wellbeing": wellbeing_page,
-         "📊 Analytics": analytics_page, "🧮 SQL reports": reports_page,
-         "🗄️ Database": database_page, "⚙️ Profile": profile_page}
+IS_ADMIN = ss.user.get("role") == "admin"
+
+if IS_ADMIN:
+    PAGES = {"👥 Users": users_page, "📊 Analytics": analytics_page,
+             "🧮 SQL Lab": reports_page, "🗄️ Database": database_page}
+else:
+    PAGES = {"💬 Mood chat": chat_page}
 
 with st.sidebar:
     st.markdown('<div class="ml-brand">🎧 MoodLoop</div>', unsafe_allow_html=True)
-    st.caption(f"Signed in as **{ss.user['full_name']}**")
+    st.caption(f"Signed in as **{ss.user['full_name']}**"
+               + ("  ·  🛠️ Admin" if IS_ADMIN else ""))
     page = st.radio("Navigate", list(PAGES), label_visibility="collapsed")
     st.divider()
-    if st.button("🆕 New chat session", use_container_width=True):
+    if not IS_ADMIN and st.button("🆕 New chat session", use_container_width=True):
         ss.session_id = uuid.uuid4().hex[:12]
         ss.pending = ss.active_detection = None
         st.rerun()
@@ -698,6 +708,7 @@ with st.sidebar:
         ss.user = None
         ss.pending = ss.active_detection = None
         st.rerun()
-    st.caption(f"SQL: SQLite  ·  NoSQL: {ml.docs.backend}")
+    if IS_ADMIN:
+        st.caption(f"SQL: SQLite  ·  NoSQL: {ml.docs.backend}")
 
 PAGES[page]()
