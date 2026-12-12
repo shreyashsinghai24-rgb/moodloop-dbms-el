@@ -23,7 +23,7 @@ before running. Without it, an embedded JSON document store with the same interf
 | 4. Emotion validation (human-in-the-loop) | Confirm/correct card; predicted AND confirmed kept in `emotion_detections`; trigger blocks overwriting the prediction |
 | 5. Personalised recommendation | `moodloop/recommender.py`: 0.5·emotion match + 0.25·preference + 0.25·history, with match / uplift strategies |
 | 6. Feedback & history | Play / Done / Skip / 👍 / 👎 / rating → SQL `feedback` + NoSQL `activity_log` |
-| 7. Storage & analysis | 📊 Analytics, 🌱 Wellbeing, 🧮 13 SQL reports + read-only console, 🗄️ ER diagram & schema |
+| 7. Storage & analysis | 📊 Analytics, 🌱 Wellbeing, 🧮 SQL Lab (20 reports, live constraint/trigger/transaction/normalization/index demos, sandbox playground), 🗄️ ER diagram & schema |
 
 ## Database highlights (`schema.sql`)
 * 13 tables in 3NF: lookup tables (emotions, genres, languages, artists), M:N tables
@@ -41,7 +41,8 @@ recommender.py  explainable recommender
 db.py           SQL data-access layer
 nosql_store.py  MongoDB / embedded document store
 services.py     feedback-loop orchestration + demo data
-reports.py      named SQL reports
+reports.py      SQL report library (20 queries)
+sql_lab.py      SQL Lab page: reports, constraint/trigger/transaction/normalization/index demos, playground
 catalog.py      song catalogue (approximate energy/valence values)
 schema.sql      DDL
 ```
